@@ -37,6 +37,7 @@ function buildResponseHeaders(relPath) {
   const contentType = MIME_MAP[ext] || "application/octet-stream";
   return {
     "Content-Type": contentType,
+    "Accept-Ranges": "none",
     "Cache-Control": "public, max-age=600",
     "X-Image-Source": "blob",
     "X-Content-Type-Options": "nosniff",
@@ -69,6 +70,9 @@ export async function onRequestHead(context) {
 
   const headers = buildResponseHeaders(relPath);
   if (meta.etag) headers.ETag = meta.etag;
+  if (meta.headers?.["content-length"]) {
+    headers["Content-Length"] = meta.headers["content-length"];
+  }
   return new Response(null, { status: 200, headers });
 }
 

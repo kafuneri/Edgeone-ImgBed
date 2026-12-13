@@ -13,7 +13,7 @@
     "archive": "node scripts/archive-from-blob.mjs"
   },
   "dependencies": {
-    "@edgeone/pages-blob": "^0.0.19"
+    "@edgeone/pages-blob": "^0.0.21"
   },
   "devDependencies": {},
   "private": true

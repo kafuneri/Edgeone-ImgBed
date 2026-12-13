@@ -10,7 +10,7 @@
   <meta http-equiv="Expires" content="0" />
   <link rel="preload" href="/assets/Pacifico-Regular.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/assets/UnidreamLED.ttf" as="font" type="font/ttf" crossorigin />
-  <link rel="stylesheet" href="/assets/style.css?v=1.5.3" />
+  <link rel="stylesheet" href="/assets/style.css?v=1.5.5" />
 </head>
 <body class="wallpaper-active">
   <!-- Background Wallpaper Layer -->
@@ -427,6 +427,17 @@
 
             <div class="setting-row">
               <div class="setting-info">
+                <div class="setting-label" data-i18n="cfg.largeFileMovePrompt">大文件移动弹窗提示</div>
+                <div class="setting-desc" data-i18n="cfg.largeFileMovePromptDesc"></div>
+              </div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfgLargeFileMovePrompt" />
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
                 <div class="setting-label" data-i18n="cfg.limitMode">限制模式</div>
               </div>
               <div class="mode-pills" id="cfgLimitModeGroup">
@@ -712,6 +723,46 @@
     </div>
   </div>
 
+  <!-- Large File Move Advisory Modal -->
+  <div id="largeMoveTipModal" class="modal-backdrop" style="display: none;">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 class="modal-title" data-i18n="modal.largeMoveTitle">大文件在线移动提示</h3>
+        <button type="button" class="modal-close" data-close="largeMoveTipModal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p id="largeMoveTipDesc" class="large-move-desc"></p>
+        <div id="largeMoveTipAdvice" class="large-move-tip-box"></div>
+        <label class="large-move-dont-ask">
+          <input type="checkbox" id="largeMoveDontAskCheck" />
+          <span data-i18n="modal.largeMoveDontAsk">以后不再提示（可随时在「上传设置」中重新开启）</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary modal-cancel" data-close="largeMoveTipModal" data-i18n="modal.cancel">取消</button>
+        <button type="button" id="largeMoveContinueBtn" class="btn btn-primary" data-i18n="modal.largeMoveContinue">继续在线移动</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unified Confirm Modal -->
+  <div id="confirmModal" class="modal-backdrop" style="display: none;">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="confirmModalTitle" class="modal-title">确认操作</h3>
+        <button type="button" class="modal-close" data-close="confirmModal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p id="confirmModalDesc" class="large-move-desc"></p>
+        <div id="confirmModalDetail" class="large-move-tip-box" style="display: none;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="confirmModalCancelBtn" class="btn btn-secondary modal-cancel" data-close="confirmModal" data-i18n="modal.cancel">取消</button>
+        <button type="button" id="confirmModalOkBtn" class="btn btn-primary">确定</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Duplicate Scan Modal -->
   <div id="dupModal" class="modal-backdrop" style="display: none;">
     <div class="modal modal-wide">
@@ -744,6 +795,6 @@
     </div>
   </div>
 
-  <script type="module" src="/assets/app.js?v=1.5.1"></script>
+  <script type="module" src="/assets/app.js?v=1.5.4"></script>
 </body>
 </html>

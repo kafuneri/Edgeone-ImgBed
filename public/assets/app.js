@@ -1,12 +1,14 @@
 import { compressImage } from "./compress.js?v=1.5.0";
 import { ICONS, icon } from "./icons.js?v=1.5.0";
-import { t, formatRelativeTime, getGreeting } from "./i18n.js?v=1.5.0";
+import { t, formatRelativeTime, getGreeting } from "./i18n.js?v=1.5.3";
+import { moveStagingFile, shouldPromptLargeFileMove } from "./move-client.js?v=1.5.3";
 
 const ALL_FORMATS = ["webp", "png", "jpg", "jpeg", "gif", "avif", "jxl", "svg", "ico", "mp4", "mkv", "mp3", "m4a", "txt", "sh", "zip"];
 const COMMON_FORMATS = ["webp", "png", "jpg", "jpeg", "gif", "avif", "jxl"];
 
 const DEFAULT_SETTINGS = {
   uploadFormatLimitEnabled: true,
+  largeFileMovePromptEnabled: true,
   formatLimitMode: "common",
   allowedFormats: [...COMMON_FORMATS],
   targetFormat: "avif",
@@ -77,6 +79,9 @@ const state = {
   page: 1,
   pageSize: Number(settings.pageSize) || 24,
   movingFile: null,
+  movingInProgress: false,
+  pendingLargeMovePath: null,
+  confirmResolver: null,
   detailFile: null,
   uploadQueue: [],
   inlineUploads: [],
@@ -205,6 +210,7 @@ const el = {
   formatChartTitle: document.getElementById("formatChartTitle"),
   formatChartBody: document.getElementById("formatChartBody"),
   cfgFormatLimit: document.getElementById("cfgFormatLimit"),
+  cfgLargeFileMovePrompt: document.getElementById("cfgLargeFileMovePrompt"),
   cfgLimitModeGroup: document.getElementById("cfgLimitModeGroup"),
   cfgAllowedFormats: document.getElementById("cfgAllowedFormats"),
   cfgTargetFormatGroup: document.getElementById("cfgTargetFormatGroup"),
@@ -249,6 +255,18 @@ const el = {
   moveFromPath: document.getElementById("moveFromPath"),
   moveToFolderSelect: document.getElementById("moveToFolderSelect"),
   moveToNameInput: document.getElementById("moveToNameInput"),
+  moveSubmitBtn: document.getElementById("moveSubmitBtn"),
+  largeMoveTipModal: document.getElementById("largeMoveTipModal"),
+  largeMoveTipDesc: document.getElementById("largeMoveTipDesc"),
+  largeMoveTipAdvice: document.getElementById("largeMoveTipAdvice"),
+  largeMoveDontAskCheck: document.getElementById("largeMoveDontAskCheck"),
+  largeMoveContinueBtn: document.getElementById("largeMoveContinueBtn"),
+  confirmModal: document.getElementById("confirmModal"),
+  confirmModalTitle: document.getElementById("confirmModalTitle"),
+  confirmModalDesc: document.getElementById("confirmModalDesc"),
+  confirmModalDetail: document.getElementById("confirmModalDetail"),
+  confirmModalCancelBtn: document.getElementById("confirmModalCancelBtn"),
+  confirmModalOkBtn: document.getElementById("confirmModalOkBtn"),
   lightbox: document.getElementById("lightbox"),
   lightboxImg: document.getElementById("lightboxImg"),
   lbClose: document.getElementById("lbClose"),
@@ -835,7 +853,14 @@ function renderQuickFolders() {
 }
 
 async function triggerArchiveFlow(btnEl, labelSelector = null) {
-  if (!confirm(tr("upload.archiveConfirm"))) return;
+  const ok = await showConfirmModal({
+    title: tr("modal.confirmArchiveTitle"),
+    message: tr("modal.confirmArchiveDesc"),
+    detail: tr("modal.confirmArchiveDetail"),
+    confirmText: tr("modal.confirmArchiveOk"),
+    danger: false,
+  });
+  if (!ok) return;
   const labelNode = labelSelector ? btnEl?.querySelector(labelSelector) : btnEl;
   const prevText = labelNode ? labelNode.textContent : "";
   if (btnEl) btnEl.disabled = true;
@@ -1411,16 +1436,23 @@ async function handleBatchDelete() {
     showToast(tr("batch.noDeletable"), "warning");
     return;
   }
-  if (
-    !confirm(
-      tr("batch.confirmDeleteMixed", {
-        staging: stagingTargets.length,
-        archived: archivedTargets.length,
-      })
-    )
-  ) {
-    return;
+  const detailLines = [];
+  if (stagingTargets.length > 0) {
+    detailLines.push(tr("modal.confirmBatchStagingLine", { count: stagingTargets.length }));
   }
+  if (archivedTargets.length > 0) {
+    detailLines.push(tr("modal.confirmBatchArchivedLine", { count: archivedTargets.length }));
+  }
+  const ok = await showConfirmModal({
+    title: tr("modal.confirmBatchDeleteTitle"),
+    message: tr("modal.confirmBatchDeleteDesc", {
+      total: stagingTargets.length + archivedTargets.length,
+    }),
+    detail: detailLines.join("\n"),
+    confirmText: tr("modal.confirmDeleteOk"),
+    danger: true,
+  });
+  if (!ok) return;
 
   let stagingOk = 0;
   for (const item of stagingTargets) {
@@ -2229,6 +2261,9 @@ function renderStatusPanel() {
 
 function renderSettingsControls() {
   el.cfgFormatLimit.checked = settings.uploadFormatLimitEnabled;
+  if (el.cfgLargeFileMovePrompt) {
+    el.cfgLargeFileMovePrompt.checked = settings.largeFileMovePromptEnabled !== false;
+  }
   el.cfgLimitModeGroup.querySelectorAll("[data-mode]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.mode === settings.formatLimitMode);
   });
@@ -2326,10 +2361,59 @@ function updateFolderDropdowns() {
   }
 }
 
-function openModal(modal) { modal.style.display = "flex"; }
-function closeModal(modal) { modal.style.display = "none"; }
+function resolveConfirmModal(accepted) {
+  const resolver = state.confirmResolver;
+  state.confirmResolver = null;
+  if (el.confirmModal) el.confirmModal.style.display = "none";
+  if (typeof resolver === "function") resolver(Boolean(accepted));
+}
 
-function openMoveModal(path) {
+function openModal(modal) { modal.style.display = "flex"; }
+function closeModal(modal) {
+  if (modal === el.confirmModal) {
+    resolveConfirmModal(false);
+    return;
+  }
+  modal.style.display = "none";
+  if (modal === el.largeMoveTipModal) {
+    state.pendingLargeMovePath = null;
+  }
+}
+
+function showConfirmModal({
+  title,
+  message,
+  detail = "",
+  confirmText,
+  cancelText,
+  danger = false,
+}) {
+  if (!el.confirmModal) {
+    return Promise.resolve(window.confirm(detail ? `${message}\n\n${detail}` : message));
+  }
+  if (state.confirmResolver) {
+    resolveConfirmModal(false);
+  }
+  el.confirmModalTitle.textContent = title || "";
+  el.confirmModalDesc.textContent = message || "";
+  if (detail) {
+    el.confirmModalDetail.textContent = detail;
+    el.confirmModalDetail.style.display = "block";
+  } else {
+    el.confirmModalDetail.textContent = "";
+    el.confirmModalDetail.style.display = "none";
+  }
+  el.confirmModalCancelBtn.textContent = cancelText || tr("modal.cancel");
+  el.confirmModalOkBtn.textContent = confirmText || tr("modal.save");
+  el.confirmModalOkBtn.className = `btn ${danger ? "btn-danger" : "btn-primary"}`;
+  openModal(el.confirmModal);
+  (danger ? el.confirmModalCancelBtn : el.confirmModalOkBtn)?.focus();
+  return new Promise((resolve) => {
+    state.confirmResolver = resolve;
+  });
+}
+
+function showMoveDialog(path) {
   state.movingFile = path;
   el.moveFromPath.textContent = path;
   const parts = path.split("/");
@@ -2340,38 +2424,100 @@ function openMoveModal(path) {
   openModal(el.moveModal);
 }
 
+function openMoveModal(path) {
+  const fileMeta = state.allFiles.find((f) => f.path === path);
+  const fileSize = Number(fileMeta?.size || 0);
+  if (
+    el.largeMoveTipModal &&
+    shouldPromptLargeFileMove(fileSize, settings.largeFileMovePromptEnabled)
+  ) {
+    state.pendingLargeMovePath = path;
+    const displayName = fileMeta?.name || path.split("/").pop() || path;
+    if (el.largeMoveTipDesc) {
+      el.largeMoveTipDesc.textContent = tr("modal.largeMoveDesc", {
+        name: displayName,
+        size: formatBytes(fileSize),
+      });
+    }
+    if (el.largeMoveTipAdvice) {
+      el.largeMoveTipAdvice.textContent = tr("modal.largeMoveTip");
+    }
+    if (el.largeMoveDontAskCheck) {
+      el.largeMoveDontAskCheck.checked = false;
+    }
+    openModal(el.largeMoveTipModal);
+    return;
+  }
+  showMoveDialog(path);
+}
+
 async function handleMoveSubmit(e) {
   e.preventDefault();
-  if (!state.movingFile) return;
+  if (!state.movingFile || state.movingInProgress) return;
+  const fromPath = state.movingFile;
   const toDir = el.moveToFolderSelect.value;
   const toName = el.moveToNameInput.value.trim();
+  const fileMeta = state.allFiles.find((f) => f.path === fromPath);
+  const fileSize = Number(fileMeta?.size || 0);
+
+  const stageKeyMap = {
+    direct: "modal.moveStageDirect",
+    presign: "modal.moveStagePresign",
+    download: "modal.moveStageDownload",
+    upload: "modal.moveStageUpload",
+    delete: "modal.moveStageDelete",
+  };
+
+  state.movingInProgress = true;
+  if (el.moveSubmitBtn) el.moveSubmitBtn.disabled = true;
 
   try {
-    const res = await authFetch("/api/blob/move", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        fromPath: state.movingFile,
-        toDir,
-        toName,
-        overwrite: false,
-      }),
+    const result = await moveStagingFile({
+      fromPath,
+      toDir,
+      toName,
+      fileSize,
+      overwrite: false,
+      authFetch,
+      rawFetch: fetch,
+      onStage: (stage) => {
+        if (el.moveSubmitBtn && stageKeyMap[stage]) {
+          el.moveSubmitBtn.textContent = tr(stageKeyMap[stage]);
+        }
+      },
     });
-    const data = await parseJsonSafe(res);
-    if (res.ok && data.ok) {
+    if (result.ok) {
+      state.selectedPaths.delete(fromPath);
       closeModal(el.moveModal);
-      showToast(tr("modal.moveSuccess"), "success");
+      if (result.partialDeleteFailed) {
+        showToast(result.warning, "warning");
+      } else {
+        showToast(tr("modal.moveSuccess"), "success");
+      }
       loadFiles();
     } else {
-      showToast(data.error || "Move failed", "error");
+      showToast(result.error || "Move failed", "error");
     }
   } catch (err) {
     showToast(err.message, "error");
+  } finally {
+    state.movingInProgress = false;
+    if (el.moveSubmitBtn) {
+      el.moveSubmitBtn.disabled = false;
+      el.moveSubmitBtn.textContent = tr("modal.save");
+    }
   }
 }
 
 async function confirmDelete(path) {
-  if (!confirm(tr("modal.confirmDeleteFile", { path }))) return;
+  const ok = await showConfirmModal({
+    title: tr("modal.confirmDeleteFileTitle"),
+    message: tr("modal.confirmDeleteFileDesc", { path }),
+    detail: tr("modal.confirmDeleteFileDetail"),
+    confirmText: tr("modal.confirmDeleteOk"),
+    danger: true,
+  });
+  if (!ok) return;
   try {
     const res = await authFetch("/api/blob/delete", {
       method: "POST",
@@ -2392,7 +2538,14 @@ async function confirmDelete(path) {
 }
 
 async function confirmMarkPendingDelete(path) {
-  if (!confirm(tr("modal.confirmMarkDelete", { path }))) return;
+  const ok = await showConfirmModal({
+    title: tr("modal.confirmMarkDeleteTitle"),
+    message: tr("modal.confirmMarkDeleteDesc", { path }),
+    detail: tr("modal.confirmMarkDeleteDetail"),
+    confirmText: tr("modal.confirmMarkDeleteOk"),
+    danger: true,
+  });
+  if (!ok) return;
   try {
     const res = await authFetch("/api/archive/delete-queue", {
       method: "POST",
@@ -2463,7 +2616,13 @@ async function handleCreateFolder(e) {
 
 async function handleDeleteEmptyFolder() {
   if (!state.currentFolder) return;
-  if (!confirm(tr("modal.confirmDeleteFolder", { dir: state.currentFolder }))) return;
+  const ok = await showConfirmModal({
+    title: tr("modal.confirmDeleteFolderTitle"),
+    message: tr("modal.confirmDeleteFolderDesc", { dir: state.currentFolder }),
+    confirmText: tr("modal.confirmDeleteOk"),
+    danger: true,
+  });
+  if (!ok) return;
   try {
     const res = await authFetch(`/api/folders?dir=${encodeURIComponent(state.currentFolder)}`, {
       method: "DELETE",
@@ -2851,6 +3010,7 @@ function setupEvents() {
 
   el.cfgSaveUploadBtn.addEventListener("click", () => {
     settings.uploadFormatLimitEnabled = el.cfgFormatLimit.checked;
+    settings.largeFileMovePromptEnabled = el.cfgLargeFileMovePrompt ? el.cfgLargeFileMovePrompt.checked : true;
     const activeFmtBtn = el.cfgTargetFormatGroup?.querySelector("[data-target-fmt].active");
     settings.targetFormat = activeFmtBtn?.dataset.targetFmt || settings.targetFormat || DEFAULT_SETTINGS.targetFormat;
     const activeNamingBtn = el.cfgNamingModeGroup?.querySelector("[data-naming-mode].active");
@@ -2870,6 +3030,7 @@ function setupEvents() {
 
   el.cfgResetUploadBtn.addEventListener("click", () => {
     settings.uploadFormatLimitEnabled = DEFAULT_SETTINGS.uploadFormatLimitEnabled;
+    settings.largeFileMovePromptEnabled = DEFAULT_SETTINGS.largeFileMovePromptEnabled;
     settings.formatLimitMode = DEFAULT_SETTINGS.formatLimitMode;
     settings.allowedFormats = [...COMMON_FORMATS];
     settings.targetFormat = DEFAULT_SETTINGS.targetFormat;
@@ -2929,7 +3090,19 @@ function setupEvents() {
       if (target) closeModal(target);
     });
   });
-  [el.detailModal, el.folderModal, el.moveModal, el.dupModal].filter(Boolean).forEach((m) => {
+  el.largeMoveContinueBtn?.addEventListener("click", () => {
+    const targetPath = state.pendingLargeMovePath;
+    state.pendingLargeMovePath = null;
+    if (el.largeMoveDontAskCheck?.checked) {
+      settings.largeFileMovePromptEnabled = false;
+      saveSettings();
+      renderSettingsControls();
+    }
+    closeModal(el.largeMoveTipModal);
+    if (targetPath) showMoveDialog(targetPath);
+  });
+  el.confirmModalOkBtn?.addEventListener("click", () => resolveConfirmModal(true));
+  [el.detailModal, el.folderModal, el.moveModal, el.largeMoveTipModal, el.confirmModal, el.dupModal].filter(Boolean).forEach((m) => {
     m.addEventListener("click", (e) => {
       if (e.target === m) closeModal(m);
     });
@@ -2965,7 +3138,7 @@ function setupEvents() {
         el.lbClose.click();
         return;
       }
-      [el.detailModal, el.folderModal, el.moveModal, el.dupModal].filter(Boolean).forEach((m) => {
+      [el.detailModal, el.folderModal, el.moveModal, el.largeMoveTipModal, el.confirmModal, el.dupModal].filter(Boolean).forEach((m) => {
         if (m.style.display === "flex") closeModal(m);
       });
     } else if (el.lightbox.style.display === "flex") {

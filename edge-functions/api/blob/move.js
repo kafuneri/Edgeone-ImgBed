@@ -3,6 +3,8 @@ import { getBlobStore, checkBlobExists, getCustomFolders, saveCustomFolders } fr
 import { getArchivedManifest, isArchived } from "../../_utils/manifest.js";
 import { resolveImagePath, formatImageUrls, sanitizeDir } from "../../_utils/path.js";
 
+export const DIRECT_MOVE_MAX_BYTES = 950 * 1024; // 950 KB Edge Function direct-move limit
+
 export async function onRequestPost(context) {
   const request = context.request;
   const env = context.env || {};
@@ -45,8 +47,8 @@ export async function onRequestPost(context) {
 
     const store = getBlobStore(env);
     const oldBlobKey = `img/${cleanFrom}`;
-    const existsOld = await checkBlobExists(store, oldBlobKey);
-    if (!existsOld) {
+    const oldMeta = await store.getMetadata(oldBlobKey, { consistency: "strong" });
+    if (!oldMeta) {
       return new Response(
         JSON.stringify({ ok: false, error: `暂存区未找到源文件 '${cleanFrom}'` }),
         {
@@ -55,6 +57,7 @@ export async function onRequestPost(context) {
         }
       );
     }
+    const oldSize = Number(oldMeta.headers?.["content-length"] || 0);
 
     // 2. Resolve destination path
     const fallbackName = cleanFrom.split("/").pop();
@@ -106,6 +109,22 @@ export async function onRequestPost(context) {
           }
         );
       }
+    }
+
+    if (Number.isFinite(oldSize) && oldSize > DIRECT_MOVE_MAX_BYTES) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          code: "DIRECT_MOVE_TOO_LARGE",
+          size: oldSize,
+          maxDirectBytes: DIRECT_MOVE_MAX_BYTES,
+          error: `文件大小 (${(oldSize / 1024).toFixed(1)} KB) 超过边缘函数直移上限 950 KB，请使用客户端流式下载 + 预签名直传模式移动`,
+        }),
+        {
+          status: 413,
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+        }
+      );
     }
 
     // 4. Perform Move: Get binary with strong consistency -> Set to new key -> Delete old key
